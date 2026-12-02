@@ -2,28 +2,44 @@ const reportYear = document
     .querySelector("#step-data-0 .card-body .col-lg-6:nth-child(2)")
     .textContent.trim();
 
-const docTypeText = document
-    .querySelector("#step .card-body .row:nth-child(2) div:nth-child(2)")
-    .textContent.trim().toLowerCase();
+const docTypeText = (() => {
+    // новий дизайн: <div class="decl-doc-head__row"><span class="decl-doc-head__label">Тип документа:</span><span class="decl-doc-head__value">Декларація</span></div>
+    const headRow = Array.from(document.querySelectorAll("#step .decl-doc-head__row"))
+        .find(row => row.querySelector(".decl-doc-head__label")?.textContent.trim().startsWith("Тип документа"));
+    // старий дизайн
+    const valueEl = headRow?.querySelector(".decl-doc-head__value")
+        || document.querySelector("#step .card-body .row:nth-child(2) div:nth-child(2)");
+    return valueEl?.textContent.trim().toLowerCase() || "";
+})();
 
 const tableMetaSpecs = getTableMetaSpec(docTypeText);
 
 const declaringPerson = (() => {
     const card = document.getElementById("step-data-1");
-    if (!card) {
+    const fieldset = card?.querySelector(".card-body fieldset");
+    if (!fieldset) {
         console.warn(`Card with id step-data-1 not found`);
-        return "";
+        return toProperCase(document.querySelector("#step .decl-doc-head__name")?.textContent.trim() || "");
     }
-    const rawData = card.querySelector(".card-body fieldset").innerText.trim();
 
     const fldSurname = "Прізвище:";
-    const fldName = "Імʼя:";
+    const fldName = /^Ім[ʼ'’]я:/;
     const fldMiddlename = "По батькові (за наявності):";
 
-    const rawArray = rawData.split("\n");
+    const matches = (text, fld) => fld instanceof RegExp ? fld.test(text) : text.startsWith(fld);
+
+    // новий дизайн: <div class="info-item"><span class="info-title">Прізвище:</span><span class="info-value">...</span></div>
+    const infoItems = Array.from(fieldset.querySelectorAll(".info-item"));
+    // старий дизайн: назва і значення на окремих рядках
+    const rawArray = fieldset.innerText.trim().split("\n");
+
     const extractValue = (fld) => {
-        const index = rawArray.findIndex(line => line.startsWith(fld));
-        return index !== -1 ? rawArray[index+1].trim() || "" : "";
+        const item = infoItems.find(el => matches(el.querySelector(".info-title")?.textContent.trim() || "", fld));
+        if (item) {
+            return item.querySelector(".info-value")?.textContent.trim() || "";
+        }
+        const index = rawArray.findIndex(line => matches(line, fld));
+        return index !== -1 ? rawArray[index + 1]?.trim() || "" : "";
     };
     const surname = extractValue(fldSurname);
     const name = extractValue(fldName);
@@ -77,6 +93,7 @@ function updateCellIds(table, stepSpecs) {
 function lookAndProcessAllSteps() {
     Object.keys(tableMetaSpecs).forEach(key => {
         const stepSpecs = tableMetaSpecs[key];
+        if (typeof stepSpecs !== "object") return; // напр. "docType"
 
         const card = document.getElementById(key);
         if (!card) {
@@ -366,7 +383,10 @@ function getAddressPartsFromText(data) {
         const parts = [];
 
         if (data[country] && data[country] !== "Україна") parts.push(data[country]);
-        if (data[area]) parts.push(`${data[area]} обл.`);
+        if (data[area]) {
+            const isSpecialCity = ["київ", "севастополь"].includes(data[area].toLowerCase());
+            parts.push(isSpecialCity ? `м. ${data[area]}` : `${data[area]} обл.`);
+        }
         if (data[region]) parts.push(`${data[region]} обл.`);
         if (data[district]) parts.push(`${data[district]} р-н`);
         if (data[districtInArea]) parts.push(`${data[districtInArea]} р-н`);
@@ -388,7 +408,9 @@ function getAddressPartsFromText(data) {
         return parts;
     }
 
-    const legacy = !(region in data || district in data)
+    // легасі-формат: увесь шлях в одному полі "Населений пункт" через "/"
+    const structuredKeys = [region, area, district, districtInArea, community, npTypeKey];
+    const legacy = !structuredKeys.some(key => key in data)
                 && data[country]
                 && data[placeOfLiving];
 
@@ -410,14 +432,22 @@ function transformAddress(data) {
     `;    
 }    
 
+const ADDRESS_KEY = "Адреса";
+
 function joinAddress(cell) {
     const rawText = cell.innerText.trim();
     if (!rawText || rawText === "Не зареєстрований") return;
-    const jsonText = "{\"" + rawText.split("\n").map(e => e.replace(": ", "\": \"")).join("\", \"") + "\"}";
-    const inData = JSON.parse(jsonText);
-    const newValue = transformAddress(inData);
-    cell.innerHTML = newValue;
-}    
+    const inData = extractKeyValues(cell);
+    if (ADDRESS_KEY in inData) return; // вже перетворено
+    if (getAddressPartsFromText(inData).length === 0) return; // нічого не розпізнали -- лишаємо як є
+    cell.innerHTML = transformAddress(inData);
+}
+
+// Адреса з комірки "Місцезнаходження": як вже зібрана joinAddress, так і сирі дані
+function getAddressFromCell(cell) {
+    const data = extractKeyValues(cell);
+    return data[ADDRESS_KEY] ?? getAddressPartsFromText(data).join(', ');
+}
 
 function addOnClickForAllCards() {
     const fnToggle = (cardHeader) => {
@@ -496,11 +526,8 @@ function parseRealEstateTable(table, stepSpec) {
         if (cells.length < 5) continue; // Пропускаємо некоректні рядки
 
         const getCellId = (struct) => (struct?.realId || 0) === 0? struct.id: struct.realId;
-        const getCellValue = (struct) => cells[getCellId(struct)]?.innerText.trim() || "";
-        const generalData = getCellValue(tabMeta.type_characteristics);
-        const text = getCellValue(tabMeta.location) + (generalData === "" ? "" : `\n${generalData}`);
-
-        const data = toJSON(text);
+        const data = extractKeyValues(cells[getCellId(tabMeta.type_characteristics)]);
+        const address = getAddressFromCell(cells[getCellId(tabMeta.location)]);
 
         // 4. Розрахунок частки та прав з п'ятої комірки права власності
         const cellRights = cells[getCellId(tabMeta.info)];
@@ -528,7 +555,7 @@ function parseRealEstateTable(table, stepSpec) {
                 }
                 break;
             case "спільна часткова власність":
-            case "Спільна сумісна власність":
+            case "спільна сумісна власність":
                 if (!firstRightsRowParts.some(part => {
                     const shareMatch = part.match(/Частка власності,\s*%:\s*([0-9,\.]+)/i);
                     if (shareMatch) {
@@ -558,11 +585,11 @@ function parseRealEstateTable(table, stepSpec) {
             : data[objType]
             || "невідомий тип об'єкта";
 
-        const specifiedCost = +row.cells[3].innerText.split("\n")[0] || 0;
+        const specifiedCost = +(cells[getCellId(tabMeta.value)]?.innerText.trim().split("\n")[0] || 0) || 0;
         const objPrice = specifiedCost > 0 ? `, вартість: ${specifiedCost} грн` : "";
 
         // Форматуємо підсумковий рядок для поточного об'єкта
-        const record = `${index}) ${objTypeValue.toLowerCase()}, загальна площа: ${areaSquare}, за адресою: ${getAddressPartsFromText(data).join(', ')}, у власності з ${data[objDate]}${objOwnRights}${objPrice};`;
+        const record = `${index}) ${objTypeValue.toLowerCase()}, загальна площа: ${areaSquare}, за адресою: ${address}, у власності з ${data[objDate]}${objOwnRights}${objPrice};`;
         results.push(record);
     }
 
