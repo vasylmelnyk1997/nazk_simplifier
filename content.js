@@ -344,7 +344,7 @@ function summarizeMoneyInStep13(table, tableSpec) {
     table.getElementsByTagName('tbody')[0].appendChild(newRow);
 }    
 
-function transformAddress(data) {
+function getAddressPartsFromText(data) {
     const placeOfLiving = 'Населений пункт';
 
     const country = 'Країна';
@@ -388,19 +388,24 @@ function transformAddress(data) {
         return parts;
     }
 
-    const legacy = Object.keys(data).length === 2
+    const legacy = !(region in data || district in data)
                 && data[country]
                 && data[placeOfLiving];
 
     const parts = legacy  
-            ? transformAddressLegacy(data[placeOfLiving])
-            : transformAddressNew(data);
+           ? transformAddressLegacy(data[placeOfLiving])
+           : transformAddressNew(data);
 
+    return parts;
+}
+
+
+function transformAddress(data) {
     // 3. Створюємо новий HTML вміст
     return `
         <div class="info-item">
             <span class="info-title">Адреса: </span>
-            <span class="info-value">${parts.join(', ')}</span>
+            <span class="info-value">${getAddressPartsFromText(data).join(', ')}</span>
         </div>    
     `;    
 }    
@@ -490,13 +495,15 @@ function parseRealEstateTable(table, stepSpec) {
         const cells = row.querySelectorAll('td');
         if (cells.length < 5) continue; // Пропускаємо некоректні рядки
 
-        const locationData = cells[tabMeta.type_characteristics.realId].innerText.trim();
-        const text = cells[tabMeta.location.realId].innerText.trim() + (locationData === "" ? "" : `\n${locationData}`);
+        const getCellId = (struct) => (struct?.realId || 0) === 0? struct.id: struct.realId;
+        const getCellValue = (struct) => cells[getCellId(struct)]?.innerText.trim() || "";
+        const generalData = getCellValue(tabMeta.type_characteristics);
+        const text = getCellValue(tabMeta.location) + (generalData === "" ? "" : `\n${generalData}`);
 
         const data = toJSON(text);
 
         // 4. Розрахунок частки та прав з п'ятої комірки права власності
-        const cellRights = cells[tabMeta.info.realId];
+        const cellRights = cells[getCellId(tabMeta.info)];
 
         const rightsRows = Array.from(cellRights.getElementsByClassName("row"));
         const rightsNotes = [];
@@ -555,7 +562,7 @@ function parseRealEstateTable(table, stepSpec) {
         const objPrice = specifiedCost > 0 ? `, вартість: ${specifiedCost} грн` : "";
 
         // Форматуємо підсумковий рядок для поточного об'єкта
-        const record = `${index}) ${objTypeValue.toLowerCase()}, загальна площа: ${areaSquare}, за адресою: ${data[objAddress]}, у власності з ${data[objDate]}${objOwnRights}${objPrice};`;
+        const record = `${index}) ${objTypeValue.toLowerCase()}, загальна площа: ${areaSquare}, за адресою: ${getAddressPartsFromText(data).join(', ')}, у власності з ${data[objDate]}${objOwnRights}${objPrice};`;
         results.push(record);
     }
 
